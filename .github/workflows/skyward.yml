@@ -1,0 +1,295 @@
+name: Skyward Recovery Build (m20lte)
+
+on:
+  workflow_dispatch:
+    inputs:
+      skyward_branch:
+        description: 'kirklin/skyward git branch or tag'
+        required: false
+        default: 'main'
+      base_recovery_url:
+        description: 'Optional direct URL to a base m20lte recovery.img (leave empty to use latest AERA/OrangeFox release or artifact)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Create a GitHub release with the image'
+        type: boolean
+        required: false
+        default: false
+  push:
+    branches:
+      - skyward
+    tags:
+      - 'skyward-v*'
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  SKYWARD_REPO_URL: 'https://github.com/kirklin/skyward.git'
+  SKYWARD_BRANCH: ${{ github.event.inputs.skyward_branch || 'main' }}
+  CARGO_TERM_COLOR: always
+  DEVICE: 'm20lte'
+
+jobs:
+  build:
+    name: Build Skyward Recovery for Samsung Galaxy M20 (m20lte)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout m20lte device repository
+        uses: actions/checkout@v4
+        with:
+          path: device_repo
+          fetch-depth: 1
+
+      - name: Clone kirklin/skyward
+        run: |
+          git clone --depth=1 --branch "$SKYWARD_BRANCH" "$SKYWARD_REPO_URL" skyward_src
+          git -C skyward_src log -n 1 --oneline
+
+      - name: Apply m20lte patches (fbdev, Exynos backlight, non-A/B boot & A17 payload)
+        run: |
+          python3 device_repo/skyward/patches/apply_m20lte_patches.py skyward_src device_repo
+
+      - name: Install host packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cpio xz-utils lz4 gzip zip unzip jq curl
+
+      - name: Install Rust toolchain from skyward rust-toolchain.toml
+        working-directory: skyward_src
+        run: |
+          rustup toolchain install
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: skyward_src
+
+      - name: Install Android NDK r29
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+          add-to-path: false
+
+      - name: Configure ANDROID_NDK_HOME & install cargo-ndk
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Lint & test patched Skyward workspace
+        working-directory: skyward_src
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          cargo ndk -t arm64-v8a --platform 30 clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Build Skyward recovery service & static system-init (arm64-v8a)
+        working-directory: skyward_src
+        run: |
+          cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+          RUSTFLAGS="-C target-feature=+crt-static" \
+            cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+          ls -lh target/aarch64-linux-android/release/skyward \
+                 target/system-init/aarch64-linux-android/release/system-init
+
+      - name: Cross-compile Android 17 Non-A/B Payload Flasher (arm64-v8a)
+        run: |
+          CLANGXX="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang++"
+          mkdir -p out/bin
+          "$CLANGXX" -std=c++17 -O2 -Wall -Wextra -Werror \
+            -Idevice_repo/payload_flasher/include \
+            device_repo/payload_flasher/src/payload_parser.cpp \
+            device_repo/payload_flasher/src/main.cpp \
+            -static-libstdc++ \
+            -o out/bin/a17_payload_flasher
+          "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" out/bin/a17_payload_flasher
+          ls -lh out/bin/a17_payload_flasher
+
+      - name: Obtain base m20lte recovery image (init, adbd, bionic, keymaster/gatekeeper)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_URL: ${{ github.event.inputs.base_recovery_url || '' }}
+        run: |
+          set -e
+          mkdir -p base_recovery
+          if [ -n "$BASE_URL" ]; then
+            echo "Downloading base recovery from provided URL..."
+            curl -fsSL "$BASE_URL" -o base_recovery/recovery.img
+          else
+            echo "Searching latest successful AERA / OrangeFox recovery artifact in ${GITHUB_REPOSITORY}..."
+            ART_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired == false and (.name | test("recovery-img$"))) | .id' | head -n 1 || true)
+            if [ -n "$ART_ID" ]; then
+              echo "Downloading artifact #${ART_ID}..."
+              gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" > base_recovery/art.zip
+              unzip -o base_recovery/art.zip -d base_recovery/
+            else
+              echo "Checking GitHub Releases for recovery.img..."
+              REL_URL=$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
+                --jq '[.[].assets[] | select(.name == "recovery.img")][0].browser_download_url' || true)
+              if [ -n "$REL_URL" ] && [ "$REL_URL" != "null" ]; then
+                curl -fsSL "$REL_URL" -o base_recovery/recovery.img
+              fi
+            fi
+          fi
+          if [ ! -f base_recovery/recovery.img ]; then
+            echo "::error::No base m20lte recovery.img found. Run the AERA or OrangeFox workflow once (or pass base_recovery_url) so Skyward has the m20lte init/adbd/bionic ramdisk base."
+            exit 1
+          fi
+          ls -lh base_recovery/recovery.img
+
+      - name: Pack Skyward recovery.img (Exynos 7904 Header v0 + SEANDROIDENFORCE + Odin + AK3)
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("skyward_src/Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          chmod +x device_repo/skyward/pack_m20lte_recovery.sh
+          bash device_repo/skyward/pack_m20lte_recovery.sh \
+            --skyward-repo skyward_src \
+            --skyward-bin skyward_src/target/aarch64-linux-android/release/skyward \
+            --system-init skyward_src/target/system-init/aarch64-linux-android/release/system-init \
+            --base-recovery base_recovery/recovery.img \
+            --payload-flasher out/bin/a17_payload_flasher \
+            --device-tree device_repo \
+            --version "v${VERSION}" \
+            --out-dir out/skyward
+
+      - name: Upload raw Skyward recovery.img (fastboot / dd)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Skyward-m20lte-recovery-img
+          path: |
+            out/skyward/recovery.img
+            out/skyward/recovery.img.md5
+            out/skyward/recovery.img.sha256
+          if-no-files-found: error
+
+      - name: Upload Samsung Odin tar package
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Skyward-m20lte-odin-tar
+          path: |
+            out/skyward/recovery.tar
+            out/skyward/recovery.tar.md5
+          if-no-files-found: error
+
+      - name: Upload AnyKernel3 recovery installer zip
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Skyward-m20lte-anykernel3-zip
+          path: |
+            out/skyward/*AnyKernel3*.zip
+            out/skyward/*AnyKernel3*.zip.md5
+            out/skyward/*AnyKernel3*.zip.sha256
+          if-no-files-found: warn
+
+      - name: Create GitHub Release
+        if: github.event.inputs.publish_release == 'true' || startsWith(github.ref, 'refs/tags/skyward-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/skyward/*.zip
+            out/skyward/*.md5
+            out/skyward/*.sha256
+            out/skyward/*.tar
+            out/skyward/recovery.img
+          generate_release_notes: true
+
+      - name: Upload Artifacts to Gofile & Notify Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          GOFILE_TOKEN: 'IoC222lPjhLcrkCYcgVLdo7OkQRDW201'
+          TELEGRAM_BOT_TOKEN: 'REDACTED_TELEGRAM_BOT_TOKEN'
+          TELEGRAM_CHAT_ID: 'REDACTED_TELEGRAM_CHAT_ID'
+          JOB_STATUS: ${{ job.status }}
+          RECOVERY_FLAVOR: 'Skyward'
+        run: |
+          python3 - << 'EOF'
+          import os, glob, hashlib, json, subprocess, urllib.request
+
+          flavor = os.environ.get("RECOVERY_FLAVOR", "Skyward")
+          status = os.environ.get("JOB_STATUS", "failure")
+          gofile_token = os.environ.get("GOFILE_TOKEN", "")
+          tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+          tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          run_id = os.environ.get("GITHUB_RUN_ID", "")
+          sha = os.environ.get("GITHUB_SHA", "")[:7]
+          branch = os.environ.get("GITHUB_REF_NAME", "skyward")
+
+          def send_tg(text):
+              if not tg_token or not tg_chat: return
+              data = json.dumps({
+                  "chat_id": tg_chat,
+                  "text": text,
+                  "parse_mode": "HTML",
+                  "disable_web_page_preview": True
+              }).encode("utf-8")
+              req = urllib.request.Request(f"https://api.telegram.org/bot{tg_token}/sendMessage", data=data, headers={"Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r: pass
+              except Exception as e: print("Telegram send error:", e)
+
+          if status != "success":
+              fail_msg = f"❌ <b>{flavor} Build Failed!</b>\n\n📱 <b>Device:</b> Samsung Galaxy M20 (<code>m20lte</code>)\n🌿 <b>Branch:</b> {branch}\n🔖 <b>Commit:</b> <a href=\"https://github.com/{repo}/commit/{sha}\">{sha}</a>\n⏱ <b>Logs:</b> <a href=\"https://github.com/{repo}/actions/runs/{run_id}\">View Failed Run</a>"
+              send_tg(fail_msg)
+              exit(0)
+
+          target_dir = "out/skyward"
+          files = sorted(glob.glob(f"{target_dir}/*.zip") + glob.glob(f"{target_dir}/*.tar") + glob.glob(f"{target_dir}/recovery.img"))
+          if not files:
+              send_tg(f"⚠️ <b>{flavor} Build Succeeded</b> but no recovery artifacts were found.\n⏱ Run: <a href=\"https://github.com/{repo}/actions/runs/{run_id}\">#{run_id}</a>")
+              exit(0)
+
+          try:
+              req = urllib.request.Request("https://api.gofile.io/servers", headers={"Authorization": f"Bearer {gofile_token}"})
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  sdata = json.loads(r.read().decode("utf-8"))
+                  servers = [s.get("name") for s in sdata.get("data", {}).get("servers", []) if s.get("name")]
+          except Exception:
+              servers = ["store-na-phx-1", "store6", "store3", "store1"]
+
+          links = []
+          for f in files:
+              fname = os.path.basename(f)
+              fsize = f"{os.path.getsize(f) / (1024*1024):.1f}MB"
+              h = hashlib.sha256(open(f, "rb").read()).hexdigest()[:16]
+              dl = None
+              for srv in servers:
+                  cmd = f'curl -sSL --http1.1 --connect-timeout 30 --max-time 600 -X POST "https://{srv}.gofile.io/contents/uploadfile" -H "Authorization: Bearer {gofile_token}" -F "file=@{f}"'
+                  try:
+                      res = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, text=True, timeout=660)
+                      if res.stdout:
+                          j = json.loads(res.stdout)
+                          dl = j.get("data", {}).get("downloadPage")
+                          if dl: break
+                  except Exception:
+                      pass
+              lb_dl = None
+              try:
+                  lb_cmd = f'curl -sSL --http1.1 --connect-timeout 30 --max-time 600 -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@{f}" https://litterbox.catbox.moe/resources/internals/api.php'
+                  lb_res = subprocess.run(lb_cmd, shell=True, stdout=subprocess.PIPE, text=True, timeout=660).stdout.strip()
+                  if lb_res.startswith("http"):
+                      lb_dl = lb_res
+              except Exception:
+                  pass
+              mirror_links = []
+              if dl: mirror_links.append(f'📂 <a href="{dl}">Gofile</a>')
+              if lb_dl: mirror_links.append(f'⚡ <a href="{lb_dl}">Litterbox (Direct)</a>')
+              if mirror_links:
+                  links.append(f"📦 <b>{fname}</b> ({fsize})\n" + " | ".join(mirror_links) + f"\n🔑 <code>{h}...</code>")
+              else:
+                  links.append(f"⚠️ <b>{fname}</b> ({fsize}) - Upload error")
+
+          msg = f"🎉 <b>{flavor} Build Completed!</b>\n\n📱 <b>Device:</b> Samsung Galaxy M20 (<code>m20lte</code>)\n🌿 <b>Branch:</b> {branch}\n🔖 <b>Commit:</b> <a href=\"https://github.com/{repo}/commit/{sha}\">{sha}</a>\n⏱ <b>Run:</b> <a href=\"https://github.com/{repo}/actions/runs/{run_id}\">View on GitHub Actions</a>\n\n" + "\n\n".join(links) + "\n\n🚀 <i>Ready to flash via Odin, Heimdall, fastboot, or recovery!</i>"
+          send_tg(msg)
+          EOF

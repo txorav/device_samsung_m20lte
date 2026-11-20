@@ -202,10 +202,9 @@ class OpencodeAgent:
                 content += "\nBOARD_RAMDISK_USE_XZ := true\n"
                 actions.append("Set BOARD_RAMDISK_USE_XZ := true")
 
-            # Disable high-footprint modules
-            for var in ["TW_INCLUDE_CRYPTO", "TW_INCLUDE_CRYPTO_FBE", "AERA_INCLUDE_CRYPTO", "AERA_INCLUDE_CRYPTO_FBE",
-                        "TW_INCLUDE_NTFS_3G", "AERA_INCLUDE_NTFS_3G", "TW_INCLUDE_FUSE_NTFS", "AERA_INCLUDE_FUSE_NTFS",
-                        "TWRP_INCLUDE_LOGCAT", "AERA_INCLUDE_LOGCAT", "TARGET_USES_LOGD"]:
+            # Disable optional high-footprint modules while preserving FBE decryption & A17 ZSTD payload support
+            for var in ["TW_INCLUDE_NTFS_3G", "AERA_INCLUDE_NTFS_3G", "TW_INCLUDE_FUSE_NTFS", "AERA_INCLUDE_FUSE_NTFS",
+                        "TWRP_INCLUDE_LOGCAT", "AERA_INCLUDE_LOGCAT", "TARGET_USES_LOGD", "TW_INCLUDE_FASTBOOTD"]:
                 pattern = rf"^[ \t]*{var}[ \t]*:=.*$"
                 if re.search(pattern, content, flags=re.MULTILINE):
                     content = re.sub(pattern, f"{var} := false", content, flags=re.MULTILINE)

@@ -92,29 +92,43 @@ TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/recovery/root/system/etc/recovery.fstab
 # Recovery
 BOARD_HAS_DOWNLOAD_MODE := true
 AERA_HAS_DOWNLOAD_MODE := 1
-LZMA_RAMDISK_TARGETS := recovery
 TARGET_RECOVERY_PIXEL_FORMAT := ABGR_8888
 RECOVERY_SDCARD_ON_DATA := true
 
-# Encryption
+# Encryption & SPL
 PLATFORM_SECURITY_PATCH := 2127-12-31
 VENDOR_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
 PLATFORM_VERSION := 99.87.36
 PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)
 
-# Compression
+# Compression (required to fit 38 MiB physical RECOVERY partition)
 LZMA_RAMDISK_TARGETS := recovery
 BOARD_RAMDISK_USE_XZ := true
 
-# Crypto (LineageOS 22.2 on M20 uses FBE; decryption in recovery is not implemented here)
-TW_INCLUDE_CRYPTO := false
-TW_INCLUDE_CRYPTO_FBE := false
-AERA_INCLUDE_CRYPTO := false
-AERA_INCLUDE_CRYPTO_FBE := false
+# Crypto (m20lte LineageOS 22/23/A16/A17 FBE + /metadata on OMR + soft Keymaster 3.0 / Gatekeeper 1.0)
+TW_INCLUDE_CRYPTO := true
+TW_INCLUDE_CRYPTO_FBE := true
+TW_INCLUDE_FBE_METADATA_DECRYPT := true
+TW_USE_FSCRYPT_POLICY := 2
+AERA_INCLUDE_CRYPTO := true
+AERA_INCLUDE_CRYPTO_FBE := true
+AERA_INCLUDE_FBE_METADATA_DECRYPT := true
+AERA_USE_FSCRYPT_POLICY := 2
+
+# Relink software Keymaster 3.0 & Gatekeeper 1.0 HAL services into recovery ramdisk
+TW_RECOVERY_ADDITIONAL_RELINK_VENDOR_HW_BINARY_FILES += \
+    $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.keymaster@3.0-service \
+    $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.gatekeeper@1.0-service.software
+AERA_RECOVERY_ADDITIONAL_RELINK_VENDOR_HW_BINARY_FILES += \
+    $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.keymaster@3.0-service \
+    $(TARGET_OUT_VENDOR_EXECUTABLES)/hw/android.hardware.gatekeeper@1.0-service.software
 
 # TWRP & AERA build flags
 TW_THEME := portrait_hdpi
 AERA_THEME := portrait_hdpi
+AERA_UI_ADAPTIVE_RESOLUTION := true
+AERA_SCREEN_W := 1080
+AERA_SCREEN_H := 2340
 TW_BRIGHTNESS_PATH := /sys/class/backlight/panel/brightness
 AERA_BRIGHTNESS_PATH := /sys/class/backlight/panel/brightness
 TW_EXCLUDE_DEFAULT_USB_INIT := true
@@ -138,8 +152,16 @@ AERA_INCLUDE_FUSE_EXFAT := true
 TW_INCLUDE_FUSE_NTFS := false
 AERA_INCLUDE_FUSE_NTFS := false
 
-# Debug
+# Tools & Android 17 ZSTD payload support
+TW_INCLUDE_ZSTD := true
+AERA_INCLUDE_ZSTD := true
+AERA_INCLUDE_LIBRESETPROP := true
+AERA_INCLUDE_RESETPROP := true
+AERA_INCLUDE_REPACKTOOLS := true
+
+# Debug (kept off to preserve 38 MiB recovery partition headroom)
 TWRP_INCLUDE_LOGCAT := false
 AERA_INCLUDE_LOGCAT := false
 TARGET_USES_LOGD := false
+
 

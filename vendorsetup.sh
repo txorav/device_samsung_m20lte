@@ -70,14 +70,14 @@ if [ "$1" = "$FDEVICE" -o "$AERA_BUILD_DEVICE" = "$FDEVICE" -o "$FOX_BUILD_DEVIC
 	export FOX_RECOVERY_VENDOR_PARTITION="/dev/block/platform/13500000.dwmmc0/by-name/VENDOR"
 	export FOX_RECOVERY_BOOT_PARTITION="/dev/block/platform/13500000.dwmmc0/by-name/BOOT"
 
-	# Hardware features
+	# Hardware features & Decryption
 	export AERA_FLASHLIGHT_ENABLE="1"
 	export AERA_FL_PATH1="/system/flashlight"
 	export OF_FLASHLIGHT_ENABLE="1"
 	export OF_FL_PATH1="/system/flashlight"
 	export OF_DEVICE_WITHOUT_PERSIST=1
-	export AERA_SKIP_FBE_DECRYPTION=1
-	export OF_SKIP_FBE_DECRYPTION=1
+	export AERA_SKIP_FBE_DECRYPTION=0
+	export OF_SKIP_FBE_DECRYPTION=0
 	export AERA_USE_LZMA_COMPRESSION="1"
 	export OF_USE_LZMA_COMPRESSION="1"
 
@@ -115,6 +115,17 @@ if [ "$1" = "$FDEVICE" -o "$AERA_BUILD_DEVICE" = "$FDEVICE" -o "$FOX_BUILD_DEVIC
 	export AERA_ADVANCED_SECURITY="0"
 	export OF_ADVANCED_SECURITY="0"
 
+	# AERA 16.0 storage & ramdisk footprint controls (38 MiB physical recovery partition)
+	export AERA_VANILLA_BUILD="1"
+	export AERA_DELETE_MAGISK_ADDON="1"
+	export AERA_DELETE_AROMAFM="1"
+	export AERA_ALLOW_EARLY_SETTINGS_LOAD="1"
+	export AERA_SETTINGS_ROOT_DIRECTORY="/data/recovery"
+	export AERA_MISCELLANEOUS_ROOT_DIRECTORY="/sdcard"
+	export AERA_ENABLE_ROOT_MANAGER="0"
+	export AERA_ENABLE_WLAN="0"
+
+	# Shell & Archive/Compression Tools (including ZSTD/XZ/LZ4 for A17 payloads)
 	export AERA_USE_BASH_SHELL="1"
 	export FOX_USE_BASH_SHELL="1"
 	export AERA_ASH_IS_BASH="1"
@@ -123,9 +134,16 @@ if [ "$1" = "$FDEVICE" -o "$AERA_BUILD_DEVICE" = "$FDEVICE" -o "$FOX_BUILD_DEVIC
 	export FOX_USE_TAR_BINARY="1"
 	export AERA_USE_ZIP_BINARY="1"
 	export FOX_USE_ZIP_BINARY="1"
+	export AERA_USE_ZSTD_BINARY="1"
+	export AERA_USE_LZ4_BINARY="1"
+	export AERA_USE_XZ_UTILS="1"
+	export AERA_USE_SED_BINARY="1"
+	export AERA_USE_GREP_BINARY="1"
+	export AERA_USE_BUSYBOX_BINARY="1"
 	export AERA_REPLACE_BUSYBOX_PS="1"
 	export FOX_REPLACE_BUSYBOX_PS="1"
 	export AERA_USE_NEW_MAGISKBOOT="1"
+	export AERA_USE_UPDATED_MAGISKBOOT="1"
 	export OF_USE_NEW_MAGISKBOOT="1"
 	export AERA_SKIP_MULTIUSER_FOLDERS_BACKUP="1"
 	export OF_SKIP_MULTIUSER_FOLDERS_BACKUP="1"

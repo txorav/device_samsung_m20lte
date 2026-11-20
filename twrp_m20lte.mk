@@ -18,13 +18,13 @@
 # Inherit from those products. Most specific first.
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/aosp_base.mk)
+$(call inherit-product-if-exists, $(SRC_TARGET_DIR)/product/emulated_storage.mk)
 
 # Inherit from custom product configuration
 $(call inherit-product-if-exists, vendor/twrp/config/common.mk)
 $(call inherit-product-if-exists, vendor/recovery/config/common.mk)
-$(call inherit-product-if-exists, $(LOCAL_PATH)/aera_m20lte.mk)
 
-# Inherit from m20lte device
+# Inherit from m20lte device (also inherits aera_m20lte.mk)
 $(call inherit-product, device/samsung/m20lte/device.mk)
 
 # Device identifier. This must come after all inclusions
@@ -36,4 +36,5 @@ PRODUCT_MANUFACTURER := samsung
 
 # Disable strict artifact path enforcement for recovery builds
 PRODUCT_ENFORCE_ARTIFACT_PATH_REQUIREMENTS := false
+
 

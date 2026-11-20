@@ -178,8 +178,15 @@ jobs:
         run: |
           set -e
           mkdir -p "$SRC_DIR/device/samsung/m20lte"
-          rsync -av --exclude=".git" --exclude=".github" device_repo/ "$SRC_DIR/device/samsung/m20lte/"
+          rsync -av --exclude=".git" --exclude=".github" --exclude="skyward" device_repo/ "$SRC_DIR/device/samsung/m20lte/"
           ls -la "$SRC_DIR/device/samsung/m20lte"
+          # Ensure twrpinstall routes Android 17 payload.bin zips to /system/bin/update_engine_sideload (a17_payload_flasher)
+          if [ -f "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk" ] && ! grep -q "AB_OTA_UPDATER" "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk"; then
+            sed -i '1i LOCAL_CFLAGS += -DAB_OTA_UPDATER=1' "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk" || true
+          fi
+          if [ -f "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp" ] && ! grep -q -- "-DAB_OTA_UPDATER" "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp"; then
+            sed -i 's/cflags: \[/cflags: [\n        "-DAB_OTA_UPDATER=1",/' "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp" || true
+          fi
 
       - name: Install LineageOS mkbootimg (for Samsung Exynos --dt support)
         run: |
@@ -264,13 +271,20 @@ jobs:
               echo -n "SEANDROIDENFORCE" >> recovery.img
             fi
 
+            IMG_SIZE=$(stat -c%s recovery.img)
+            echo "Final recovery.img size: ${IMG_SIZE} / 39845888 bytes"
+            if [ "$IMG_SIZE" -gt 39845888 ]; then
+              echo "::error::recovery.img (${IMG_SIZE} bytes) exceeds m20lte 38 MiB partition limit (39845888 bytes)!"
+              exit 1
+            fi
+
             # 2. Package pure recovery.tar (Galaxy M20 has NO vbmeta partition in its PIT table)
             tar -H ustar -c recovery.img > recovery.tar
             cp -f recovery.tar recovery.tar.md5
             md5sum -t recovery.tar.md5 >> recovery.tar.md5
 
             # 3. Update recovery.img inside any flashable zip archives so direct recovery zip flashing works
-            find "$OUT_DIR" -maxdepth 1 -name "*.zip" | while read -r z; do
+            find "$OUT_DIR" -maxdepth 1 -name "*.zip" ! -name "*AnyKernel3*" | while read -r z; do
               echo "Updating recovery.img with SEANDROIDENFORCE in $z..."
               zip -u "$z" recovery.img || true
               md5sum "$z" | awk '{print $1}' > "${z}.md5"
@@ -281,7 +295,7 @@ jobs:
 
             # 4. Package AnyKernel3 recovery flashable zip
             echo "Building AnyKernel3 recovery installer zip..."
-            bash device_repo/scripts/make_anykernel3.sh "$OUT_DIR" "${{ steps.flavor.outputs.flavor_label }}" "${{ steps.flavor.outputs.ak3_zip }}" || true
+            bash "$GITHUB_WORKSPACE/device_repo/scripts/make_anykernel3.sh" "$OUT_DIR" "${{ steps.flavor.outputs.flavor_label }}" "${{ steps.flavor.outputs.ak3_zip }}"
             cd "$GITHUB_WORKSPACE"
           fi
           ls -lh "$OUT_DIR"

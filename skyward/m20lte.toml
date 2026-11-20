@@ -1,0 +1,35 @@
+# Skyward Recovery device configuration for Samsung Galaxy M20 (m20lte / Exynos 7904)
+# Hardware specs verified against SamarV-121/android_device_samsung_m20lte & Exynos 7904 DT.
+
+[device]
+codename = "m20lte"
+brand = "Samsung"
+model = "Galaxy M20 (SM-M205F)"
+ab = false
+soc = { hans = "三星 Exynos 7904", hant = "三星 Exynos 7904", en = "Samsung Exynos 7904" }
+os_version_prop = "ro.build.display.id"
+
+[display]
+# 6.3-inch 1080x2340 PLS TFT LCD (409 PPI -> Android density 420 dpi)
+# Driven via Exynos DECON fbdev (/dev/graphics/fb0, ABGR_8888).
+width = 1080
+height = 2340
+density = 420
+diagonal = 6.3
+corner_radius = 48
+
+[modules]
+# Exynos 7904 kernel 4.4 builds touchscreen (sec_ts/melfas), panel, and USB drivers built-in.
+sources = []
+load = []
+
+[partitions]
+mounted = []
+
+[wipe]
+logs = ["log", "tombstones", "anr"]
+
+[backup]
+# Samsung baseband / IMEI / radio calibration partitions on Exynos 7904
+efs = ["efs", "cpefs"]
+data_skipped = ["vendor_de/*/fpdata", "vendor_de/*/spblob"]
