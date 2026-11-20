@@ -3,6 +3,10 @@ name: AERA Recovery Build (m20lte)
 on:
   workflow_dispatch:
     inputs:
+      device_branch:
+        description: 'Device tree branch to build (leave empty for current branch)'
+        required: false
+        default: ''
       makefile:
         description: 'Lunch target'
         required: false
@@ -24,10 +28,37 @@ on:
         type: boolean
         required: false
         default: false
+  workflow_call:
+    inputs:
+      device_branch:
+        type: string
+        required: false
+        default: ''
+      makefile:
+        type: string
+        required: false
+        default: 'twrp_m20lte-bp2a-userdebug'
+      build_target:
+        type: string
+        required: false
+        default: 'recoveryimage'
+      aera_branch:
+        type: string
+        required: false
+        default: 'aera-16.0'
+      jobs:
+        type: string
+        required: false
+        default: '4'
+      publish_release:
+        type: boolean
+        required: false
+        default: false
   push:
     branches:
       - aera-16.0
       - aera
+      - 'aera-*'
     tags:
       - 'aera-v*'
 
@@ -36,22 +67,46 @@ permissions:
 
 env:
   AERA_MANIFEST_URL: 'https://github.com/AERA-Recovery/android_manifest.git'
-  AERA_BRANCH: ${{ github.event.inputs.aera_branch || 'aera-16.0' }}
+  AERA_BRANCH: ${{ inputs.aera_branch || 'aera-16.0' }}
   WORK: '/home/runner/aera'
   DEVICE: 'm20lte'
 
 jobs:
   build:
-    name: Build AERA Recovery for Samsung Galaxy M20 (m20lte)
+    name: AERA Recovery (${{ inputs.device_branch || github.ref_name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
-      - name: Checkout device repository
+      - name: Checkout workflow helper scripts
         uses: actions/checkout@v4
         with:
+          path: tools_repo
+          fetch-depth: 1
+
+      - name: Checkout target device branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.device_branch || github.ref }}
           path: device_repo
           fetch-depth: 1
+
+      - name: Resolve branch artifact naming
+        id: config
+        run: |
+          TARGET_BRANCH="${{ inputs.device_branch || github.ref_name }}"
+          if [ "$TARGET_BRANCH" = "aera-16.0" ] || [ "$TARGET_BRANCH" = "fox_12.1" ]; then
+            PREFIX="AERA-16.0-m20lte"
+          else
+            SAFE_BRANCH=$(echo "$TARGET_BRANCH" | tr '/ ' '__')
+            PREFIX="AERA-${SAFE_BRANCH}-m20lte"
+          fi
+          {
+            echo "target_branch=${TARGET_BRANCH}"
+            echo "prefix=${PREFIX}"
+            echo "ak3_zip=${PREFIX}-AnyKernel3.zip"
+          } >> "$GITHUB_OUTPUT"
+          echo "AERA target branch: ${TARGET_BRANCH} -> prefix=${PREFIX}"
 
       - name: Free runner disk space & configure ZRAM / BTRFS workspace
         run: |
@@ -112,7 +167,9 @@ jobs:
           mkdir -p $WORK/.tmp; export TMPDIR=$WORK/.tmp
           ~/bin/repo init -u "$AERA_MANIFEST_URL" -b "$AERA_BRANCH" --depth=1 --no-clone-bundle
           mkdir -p .repo/local_manifests
-          cp "$GITHUB_WORKSPACE/device_repo/slim.xml" .repo/local_manifests/slim.xml
+          SLIM_XML="$GITHUB_WORKSPACE/device_repo/slim.xml"
+          [ -f "$SLIM_XML" ] || SLIM_XML="$GITHUB_WORKSPACE/tools_repo/slim.xml"
+          cp "$SLIM_XML" .repo/local_manifests/slim.xml
           {
             ok=0
             for i in 1 2 3 4 5; do
@@ -137,10 +194,10 @@ jobs:
         run: |
           set -e
           echo "Configuring mkbootimg with Samsung --dt support..."
-          # Keep AERA Android 16 Android.bp intact to prevent VNDK deprecation errors.
-          # Update mkbootimg.py with --dt flag support for Samsung Exynos header v0.
           if [ -f device_repo/scripts/mkbootimg.py ]; then
             cp -v device_repo/scripts/mkbootimg.py "$WORK/system/tools/mkbootimg/mkbootimg.py"
+          elif [ -f tools_repo/scripts/mkbootimg.py ]; then
+            cp -v tools_repo/scripts/mkbootimg.py "$WORK/system/tools/mkbootimg/mkbootimg.py"
           else
             curl -sSL "https://raw.githubusercontent.com/LineageOS/android_system_tools_mkbootimg/lineage-22.1/mkbootimg.py" -o "$WORK/system/tools/mkbootimg/mkbootimg.py"
           fi
@@ -164,7 +221,7 @@ jobs:
           ALLOW_MISSING_DEPENDENCIES: 'true'
           DISABLE_ARTIFACT_PATH_REQUIREMENTS: 'true'
           DISABLE_SANDBOX: 'true'
-          BUILD_JOBS: ${{ inputs.jobs || '2' }}
+          BUILD_JOBS: ${{ inputs.jobs || '4' }}
           MAKEFILE_NAME: ${{ inputs.makefile || 'twrp_m20lte-bp2a-userdebug' }}
           BUILD_TARGET: ${{ inputs.build_target || 'recoveryimage' }}
           TARGET_RELEASE: 'bp2a'
@@ -172,15 +229,15 @@ jobs:
           TW_DEVICE_VERSION: 'aera'
           NINJA_STATUS: '[%p %f/%t] '
         run: |
-          python3 "$GITHUB_WORKSPACE/device_repo/scripts/opencode_agent.py" supervise \
+          AGENT_SCRIPT="$GITHUB_WORKSPACE/device_repo/scripts/opencode_agent.py"
+          [ -f "$AGENT_SCRIPT" ] || AGENT_SCRIPT="$GITHUB_WORKSPACE/tools_repo/scripts/opencode_agent.py"
+          python3 "$AGENT_SCRIPT" supervise \
             --work-dir "$WORK" \
             --device-dir "device/samsung/m20lte" \
             --log "$GITHUB_WORKSPACE/build.log" \
             --actions-log "$GITHUB_WORKSPACE/opencode_agent_actions.log" \
             --max-retries 4 \
             --command "set +e; source build/envsetup.sh 2>&1; source device/samsung/m20lte/vendorsetup.sh m20lte 2>&1; { lunch \$MAKEFILE_NAME || lunch twrp_m20lte-userdebug; } && export TARGET_PRODUCT=twrp_m20lte TARGET_BUILD_VARIANT=userdebug TARGET_RELEASE=bp2a && mka -j\$BUILD_JOBS \$BUILD_TARGET"
-
-
 
       - name: Package Samsung Odin Tar & Checksums
         if: success()
@@ -226,8 +283,10 @@ jobs:
             sha256sum recovery.img > recovery.img.sha256
 
             # 5. Package AnyKernel3 recovery flashable zip
+            AK3_SCRIPT="$GITHUB_WORKSPACE/device_repo/scripts/make_anykernel3.sh"
+            [ -f "$AK3_SCRIPT" ] || AK3_SCRIPT="$GITHUB_WORKSPACE/tools_repo/scripts/make_anykernel3.sh"
             echo "Building AnyKernel3 recovery installer zip..."
-            bash "$GITHUB_WORKSPACE/device_repo/scripts/make_anykernel3.sh" "$OUT_DIR" "AERA Recovery 16.0" "AERA-16.0-m20lte-AnyKernel3.zip"
+            bash "$AK3_SCRIPT" "$OUT_DIR" "AERA Recovery 16.0 (${{ steps.config.outputs.target_branch }})" "${{ steps.config.outputs.ak3_zip }}"
             cd "$GITHUB_WORKSPACE"
           fi
           ls -lh "$OUT_DIR"
@@ -236,7 +295,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AERA-16.0-m20lte-build-logs
+          name: ${{ steps.config.outputs.prefix }}-build-logs
           path: |
             build.log
             lunch.log
@@ -250,7 +309,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: AERA-16.0-m20lte-recovery-img
+          name: ${{ steps.config.outputs.prefix }}-recovery-img
           path: |
             ${{ env.WORK }}/out/target/product/m20lte/recovery.img
             ${{ env.WORK }}/out/target/product/m20lte/recovery.img.md5
@@ -261,7 +320,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: AERA-16.0-m20lte-odin-tar
+          name: ${{ steps.config.outputs.prefix }}-odin-tar
           path: |
             ${{ env.WORK }}/out/target/product/m20lte/recovery.tar
             ${{ env.WORK }}/out/target/product/m20lte/recovery.tar.md5
@@ -271,7 +330,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: AERA-16.0-m20lte-installer-zip
+          name: ${{ steps.config.outputs.prefix }}-installer-zip
           path: |
             ${{ env.WORK }}/out/target/product/m20lte/AERA-*.zip
             !${{ env.WORK }}/out/target/product/m20lte/*AnyKernel3*.zip
@@ -283,7 +342,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: AERA-16.0-m20lte-anykernel3-zip
+          name: ${{ steps.config.outputs.prefix }}-anykernel3-zip
           path: |
             ${{ env.WORK }}/out/target/product/m20lte/*AnyKernel3*.zip
             ${{ env.WORK }}/out/target/product/m20lte/*AnyKernel3*.zip.md5
@@ -291,7 +350,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Create GitHub Release
-        if: github.event.inputs.publish_release == 'true' || startsWith(github.ref, 'refs/tags/aera-v')
+        if: inputs.publish_release == true || startsWith(github.ref, 'refs/tags/aera-v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -310,7 +369,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: 'REDACTED_TELEGRAM_BOT_TOKEN'
           TELEGRAM_CHAT_ID: 'REDACTED_TELEGRAM_CHAT_ID'
           JOB_STATUS: ${{ job.status }}
-          RECOVERY_FLAVOR: 'AERA'
+          RECOVERY_FLAVOR: 'AERA 16.0'
+          TARGET_BRANCH: ${{ steps.config.outputs.target_branch }}
         run: |
           python3 - << 'EOF'
           import os, glob, hashlib, json, subprocess, urllib.request
@@ -324,7 +384,7 @@ jobs:
           repo = os.environ.get("GITHUB_REPOSITORY", "")
           run_id = os.environ.get("GITHUB_RUN_ID", "")
           sha = os.environ.get("GITHUB_SHA", "")[:7]
-          branch = os.environ.get("GITHUB_REF_NAME", "aera-16.0")
+          branch = os.environ.get("TARGET_BRANCH") or os.environ.get("GITHUB_REF_NAME", "aera-16.0")
 
           def send_tg(text):
               if not tg_token or not tg_chat: return
@@ -365,7 +425,7 @@ jobs:
               fname = os.path.basename(f)
               fsize = f"{os.path.getsize(f) / (1024*1024):.1f}MB"
               h = hashlib.sha256(open(f, "rb").read()).hexdigest()[:16]
-              
+
               dl = None
               for srv in servers:
                   cmd = f'curl -sSL --http1.1 --connect-timeout 30 --max-time 600 -X POST "https://{srv}.gofile.io/contents/uploadfile" -H "Authorization: Bearer {gofile_token}" -F "file=@{f}"'
@@ -375,7 +435,8 @@ jobs:
                           j = json.loads(res.stdout)
                           dl = j.get("data", {}).get("downloadPage")
                           if dl: break
-                  except Exception as e: pass
+                  except Exception:
+                      pass
 
               lb_dl = None
               try:
@@ -383,14 +444,15 @@ jobs:
                   lb_res = subprocess.run(lb_cmd, shell=True, stdout=subprocess.PIPE, text=True, timeout=660).stdout.strip()
                   if lb_res.startswith("http"):
                       lb_dl = lb_res
-              except Exception as e: pass
+              except Exception:
+                  pass
 
               mirror_links = []
               if dl:
                   mirror_links.append(f'📂 <a href="{dl}">Gofile</a>')
               if lb_dl:
                   mirror_links.append(f'⚡ <a href="{lb_dl}">Litterbox (Direct)</a>')
-              
+
               if mirror_links:
                   links.append(f"📦 <b>{fname}</b> ({fsize})\n" + " | ".join(mirror_links) + f"\n🔑 <code>{h}...</code>")
               else:

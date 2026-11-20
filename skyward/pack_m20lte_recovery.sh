@@ -47,6 +47,7 @@ for req in SKYWARD_REPO SKYWARD_BIN SYSTEM_INIT BASE_RECOVERY OUT_DIR; do
 done
 
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 WORK_DIR="$(mktemp -d /tmp/skyward_m20lte_pack.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
@@ -208,26 +209,58 @@ echo "Compressed ramdisk size: $(stat -c%s "$RAMDISK_XZ") bytes"
 
 echo "=== [5/6] Building Samsung Exynos 7904 Header v0 recovery.img ==="
 OUT_IMG="$OUT_DIR/recovery.img"
-python3 "${DEVICE_TREE}/scripts/mkbootimg.py" \
-  --kernel "$KERNEL_IMG" \
-  --ramdisk "$RAMDISK_XZ" \
-  --dt "$DT_IMG" \
-  --cmdline "androidboot.hardware=exynos7904 androidboot.bootdevice=13500000.dwmmc0" \
-  --base 0x10000000 \
-  --pagesize 2048 \
-  --kernel_offset 0x00008000 \
-  --ramdisk_offset 0x01000000 \
-  --second_offset 0x00f00000 \
-  --tags_offset 0x00000100 \
-  --os_version 16.0.0 \
-  --os_patch_level 2026-01 \
-  --header_version 0 \
-  --output "$OUT_IMG"
+python3 - "$KERNEL_IMG" "$RAMDISK_XZ" "$DT_IMG" "$OUT_IMG" <<'PYEOF'
+import hashlib, struct, sys
+from pathlib import Path
 
-# Append Samsung Exynos sboot magic trailer
-if ! tail -c 16 "$OUT_IMG" | grep -q "SEANDROIDENFORCE"; then
-  printf 'SEANDROIDENFORCE' >> "$OUT_IMG"
-fi
+kernel = Path(sys.argv[1]).read_bytes()
+ramdisk = Path(sys.argv[2]).read_bytes()
+dt = Path(sys.argv[3]).read_bytes()
+out_path = Path(sys.argv[4])
+
+BASE = 0x10000000
+PAGE_SIZE = 2048
+KERNEL_ADDR = BASE + 0x00008000
+RAMDISK_ADDR = BASE + 0x01000000 if ramdisk else 0
+SECOND_ADDR = 0
+TAGS_ADDR = BASE + 0x00000100
+CMDLINE = b"androidboot.hardware=exynos7904 androidboot.bootdevice=13500000.dwmmc0"
+# os_version 16.0.0 => (16 << 14), os_patch_level 2026-01 => ((2026 - 2000) << 4) | 1
+OS_VER_PATCH = (((16 << 14) | (0 << 7) | 0) << 11) | (((2026 - 2000) << 4) | 1)
+
+def pad(data: bytes, page: int = PAGE_SIZE) -> bytes:
+    rem = len(data) % page
+    return data if rem == 0 else data + b"\x00" * (page - rem)
+
+sha = hashlib.sha1()
+for blob in (kernel, ramdisk, b"", dt):
+    sha.update(blob)
+    sha.update(struct.pack("<I", len(blob)))
+digest = sha.digest() + b"\x00" * (32 - 20)
+
+header = struct.pack(
+    "<8s10I16s512s32s1024s",
+    b"ANDROID!",
+    len(kernel),
+    KERNEL_ADDR,
+    len(ramdisk),
+    RAMDISK_ADDR,
+    0,
+    SECOND_ADDR,
+    TAGS_ADDR,
+    PAGE_SIZE,
+    len(dt),          # Samsung Exynos Header v0 stores dt_size at offset 40
+    OS_VER_PATCH,
+    b"",              # board name (16 bytes)
+    CMDLINE[:512],    # cmdline (512 bytes)
+    digest,           # SHA-1 id padded to 32 bytes
+    b"",              # extra_cmdline (1024 bytes)
+)
+
+img = pad(header) + pad(kernel) + pad(ramdisk) + pad(dt) + b"SEANDROIDENFORCE"
+out_path.write_bytes(img)
+print(f"Packed Samsung Header v0 image: kernel={len(kernel)}B ramdisk={len(ramdisk)}B dt={len(dt)}B total={len(img)}B")
+PYEOF
 
 MAX_SIZE=39845888
 IMG_SIZE="$(stat -c%s "$OUT_IMG")"

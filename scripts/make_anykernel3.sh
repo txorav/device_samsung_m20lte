@@ -5,7 +5,15 @@ OUT_DIR="$1"
 LABEL="${2:-Recovery}"
 ZIP_NAME="${3:-Recovery-m20lte-AnyKernel3.zip}"
 
-if [ -z "$OUT_DIR" ] || [ ! -f "$OUT_DIR/recovery.img" ]; then
+if [ -z "$OUT_DIR" ] || [ ! -d "$OUT_DIR" ]; then
+    echo "Usage: $0 <out_dir> [label] [zip_name]"
+    echo "Error: output directory not found: $OUT_DIR"
+    exit 1
+fi
+
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+
+if [ ! -f "$OUT_DIR/recovery.img" ]; then
     echo "Usage: $0 <out_dir> [label] [zip_name]"
     echo "Error: recovery.img not found in target dir: $OUT_DIR"
     exit 1

@@ -3,12 +3,16 @@ name: Skyward Recovery Build (m20lte)
 on:
   workflow_dispatch:
     inputs:
+      device_branch:
+        description: 'Device tree branch to use (leave empty for current branch)'
+        required: false
+        default: ''
       skyward_branch:
         description: 'kirklin/skyward git branch or tag'
         required: false
         default: 'main'
       base_recovery_url:
-        description: 'Optional direct URL to a base m20lte recovery.img (leave empty to use latest AERA/OrangeFox release or artifact)'
+        description: 'Optional direct URL to a base m20lte recovery.img (leave empty to use latest AERA/OrangeFox artifact)'
         required: false
         default: ''
       publish_release:
@@ -16,9 +20,32 @@ on:
         type: boolean
         required: false
         default: false
+  workflow_call:
+    inputs:
+      device_branch:
+        type: string
+        required: false
+        default: ''
+      skyward_branch:
+        type: string
+        required: false
+        default: 'main'
+      base_recovery_url:
+        type: string
+        required: false
+        default: ''
+      base_artifact_name:
+        type: string
+        required: false
+        default: ''
+      publish_release:
+        type: boolean
+        required: false
+        default: false
   push:
     branches:
       - skyward
+      - 'skyward-*'
     tags:
       - 'skyward-v*'
 
@@ -28,13 +55,13 @@ permissions:
 
 env:
   SKYWARD_REPO_URL: 'https://github.com/kirklin/skyward.git'
-  SKYWARD_BRANCH: ${{ github.event.inputs.skyward_branch || 'main' }}
+  SKYWARD_BRANCH: ${{ inputs.skyward_branch || 'main' }}
   CARGO_TERM_COLOR: always
   DEVICE: 'm20lte'
 
 jobs:
   build:
-    name: Build Skyward Recovery for Samsung Galaxy M20 (m20lte)
+    name: Skyward Recovery (${{ inputs.device_branch || github.ref_name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
@@ -42,6 +69,7 @@ jobs:
       - name: Checkout m20lte device repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.device_branch || github.ref }}
           path: device_repo
           fetch-depth: 1
 
@@ -112,20 +140,31 @@ jobs:
           "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" out/bin/a17_payload_flasher
           ls -lh out/bin/a17_payload_flasher
 
+      - name: Download same-run base recovery artifact (when invoked from Build All)
+        if: ${{ inputs.base_artifact_name != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.base_artifact_name }}
+          path: base_recovery
+
       - name: Obtain base m20lte recovery image (init, adbd, bionic, keymaster/gatekeeper)
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_URL: ${{ github.event.inputs.base_recovery_url || '' }}
+          BASE_URL: ${{ inputs.base_recovery_url || '' }}
         run: |
           set -e
           mkdir -p base_recovery
-          if [ -n "$BASE_URL" ]; then
+          if [ -f base_recovery/recovery.img ]; then
+            echo "Using same-run base recovery.img artifact."
+          elif [ -n "$BASE_URL" ]; then
             echo "Downloading base recovery from provided URL..."
             curl -fsSL "$BASE_URL" -o base_recovery/recovery.img
           else
             echo "Searching latest successful AERA / OrangeFox recovery artifact in ${GITHUB_REPOSITORY}..."
+            # Prefer AERA-16.0 or OrangeFox-Standard/Vanilla; explicitly exclude previous Skyward images!
             ART_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
-              --jq '.artifacts[] | select(.expired == false and (.name | test("recovery-img$"))) | .id' | head -n 1 || true)
+              --jq '.artifacts[] | select(.expired == false and (.name | test("recovery-img$")) and (.name | test("^Skyward-") | not)) | .id' | head -n 1 || true)
             if [ -n "$ART_ID" ]; then
               echo "Downloading artifact #${ART_ID}..."
               gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" > base_recovery/art.zip
@@ -150,14 +189,14 @@ jobs:
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("skyward_src/Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           chmod +x device_repo/skyward/pack_m20lte_recovery.sh
           bash device_repo/skyward/pack_m20lte_recovery.sh \
-            --skyward-repo skyward_src \
-            --skyward-bin skyward_src/target/aarch64-linux-android/release/skyward \
-            --system-init skyward_src/target/system-init/aarch64-linux-android/release/system-init \
-            --base-recovery base_recovery/recovery.img \
-            --payload-flasher out/bin/a17_payload_flasher \
-            --device-tree device_repo \
+            --skyward-repo "$GITHUB_WORKSPACE/skyward_src" \
+            --skyward-bin "$GITHUB_WORKSPACE/skyward_src/target/aarch64-linux-android/release/skyward" \
+            --system-init "$GITHUB_WORKSPACE/skyward_src/target/system-init/aarch64-linux-android/release/system-init" \
+            --base-recovery "$GITHUB_WORKSPACE/base_recovery/recovery.img" \
+            --payload-flasher "$GITHUB_WORKSPACE/out/bin/a17_payload_flasher" \
+            --device-tree "$GITHUB_WORKSPACE/device_repo" \
             --version "v${VERSION}" \
-            --out-dir out/skyward
+            --out-dir "$GITHUB_WORKSPACE/out/skyward"
 
       - name: Upload raw Skyward recovery.img (fastboot / dd)
         if: success()
@@ -192,7 +231,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Create GitHub Release
-        if: github.event.inputs.publish_release == 'true' || startsWith(github.ref, 'refs/tags/skyward-v')
+        if: inputs.publish_release == true || startsWith(github.ref, 'refs/tags/skyward-v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -212,6 +251,7 @@ jobs:
           TELEGRAM_CHAT_ID: 'REDACTED_TELEGRAM_CHAT_ID'
           JOB_STATUS: ${{ job.status }}
           RECOVERY_FLAVOR: 'Skyward'
+          TARGET_BRANCH: ${{ inputs.device_branch || github.ref_name }}
         run: |
           python3 - << 'EOF'
           import os, glob, hashlib, json, subprocess, urllib.request
@@ -224,7 +264,7 @@ jobs:
           repo = os.environ.get("GITHUB_REPOSITORY", "")
           run_id = os.environ.get("GITHUB_RUN_ID", "")
           sha = os.environ.get("GITHUB_SHA", "")[:7]
-          branch = os.environ.get("GITHUB_REF_NAME", "skyward")
+          branch = os.environ.get("TARGET_BRANCH") or os.environ.get("GITHUB_REF_NAME", "skyward")
 
           def send_tg(text):
               if not tg_token or not tg_chat: return

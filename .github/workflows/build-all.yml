@@ -1,0 +1,120 @@
+name: Build All Branches (m20lte)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_set:
+        description: 'Branch set to build'
+        type: choice
+        required: true
+        default: 'active'
+        options:
+          - active
+          - all
+          - orangefox-only
+          - modern-only
+      skyward_branch:
+        description: 'kirklin/skyward branch/tag'
+        required: false
+        default: 'main'
+      publish_release:
+        description: 'Create GitHub releases'
+        type: boolean
+        required: false
+        default: false
+  push:
+    tags:
+      - 'release-*'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Active Branches (fox_12.1, fox_12.1-vanilla, aera-16.0, aera, skyward)
+  # ---------------------------------------------------------------------------
+  fox-12-1:
+    name: Build fox_12.1 (OrangeFox 12.1 Standard)
+    if: ${{ inputs.target_set == '' || inputs.target_set == 'active' || inputs.target_set == 'all' || inputs.target_set == 'orangefox-only' || inputs.target_set == 'modern-only' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      device_branch: 'fox_12.1'
+      flavor: 'standard'
+      publish_release: ${{ inputs.publish_release == true }}
+
+  fox-12-1-vanilla:
+    name: Build fox_12.1-vanilla (OrangeFox 12.1 Vanilla)
+    if: ${{ inputs.target_set == '' || inputs.target_set == 'active' || inputs.target_set == 'all' || inputs.target_set == 'orangefox-only' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      device_branch: 'fox_12.1-vanilla'
+      flavor: 'vanilla'
+      publish_release: ${{ inputs.publish_release == true }}
+
+  aera-16-0:
+    name: Build aera-16.0 (AERA Recovery 16.0)
+    if: ${{ inputs.target_set == '' || inputs.target_set == 'active' || inputs.target_set == 'all' || inputs.target_set == 'modern-only' }}
+    uses: ./.github/workflows/aera.yml
+    with:
+      device_branch: 'aera-16.0'
+      publish_release: ${{ inputs.publish_release == true }}
+
+  aera:
+    name: Build aera (AERA Recovery 16.0)
+    if: ${{ inputs.target_set == '' || inputs.target_set == 'active' || inputs.target_set == 'all' }}
+    uses: ./.github/workflows/aera.yml
+    with:
+      device_branch: 'aera'
+      publish_release: ${{ inputs.publish_release == true }}
+
+  # Skyward depends on a base m20lte recovery ramdisk (init/adbd/bionic/keymaster).
+  # Chains after aera-16.0 / fox_12.1 so it consumes a freshly built recovery.img in the same run.
+  skyward:
+    name: Build skyward (Skyward Recovery)
+    needs: [aera-16-0, fox-12-1]
+    if: ${{ always() && (inputs.target_set == '' || inputs.target_set == 'active' || inputs.target_set == 'all' || inputs.target_set == 'modern-only') }}
+    uses: ./.github/workflows/skyward.yml
+    with:
+      skyward_branch: ${{ inputs.skyward_branch || 'main' }}
+      base_artifact_name: ${{ needs.aera-16-0.result == 'success' && 'AERA-16.0-m20lte-recovery-img' || (needs.fox-12-1.result == 'success' && 'OrangeFox-Standard-m20lte-recovery-img' || '') }}
+      publish_release: ${{ inputs.publish_release == true }}
+
+  # ---------------------------------------------------------------------------
+  # Legacy Branches (fox_11.0, fox_11.0_dynamic, fox_10.0, fox_9.0)
+  # ---------------------------------------------------------------------------
+  fox-11-0:
+    name: Build fox_11.0 (OrangeFox 11.0)
+    if: ${{ inputs.target_set == 'all' || inputs.target_set == 'orangefox-only' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      device_branch: 'fox_11.0'
+      fox_branch: '11.0'
+      publish_release: ${{ inputs.publish_release == true }}
+
+  fox-11-0-dynamic:
+    name: Build fox_11.0_dynamic (OrangeFox 11.0 Dynamic)
+    if: ${{ inputs.target_set == 'all' || inputs.target_set == 'orangefox-only' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      device_branch: 'fox_11.0_dynamic'
+      fox_branch: '11.0'
+      publish_release: ${{ inputs.publish_release == true }}
+
+  fox-10-0:
+    name: Build fox_10.0 (OrangeFox 10.0)
+    if: ${{ inputs.target_set == 'all' || inputs.target_set == 'orangefox-only' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      device_branch: 'fox_10.0'
+      fox_branch: '10.0'
+      publish_release: ${{ inputs.publish_release == true }}
+
+  fox-9-0:
+    name: Build fox_9.0 (OrangeFox 9.0)
+    if: ${{ inputs.target_set == 'all' || inputs.target_set == 'orangefox-only' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      device_branch: 'fox_9.0'
+      fox_branch: '9.0'
+      publish_release: ${{ inputs.publish_release == true }}

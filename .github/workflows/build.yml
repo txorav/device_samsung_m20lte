@@ -3,18 +3,22 @@ name: OrangeFox Recovery Build (m20lte)
 on:
   workflow_dispatch:
     inputs:
-      makefile:
-        description: 'Lunch target'
+      device_branch:
+        description: 'Device tree branch to build (leave empty for current branch)'
         required: false
-        default: 'twrp_m20lte-userdebug'
+        default: ''
+      makefile:
+        description: 'Lunch target override (leave empty to auto-detect per branch)'
+        required: false
+        default: ''
       build_target:
         description: 'Make target'
         required: false
         default: 'recoveryimage'
       fox_branch:
-        description: 'OrangeFox sync branch'
+        description: 'OrangeFox sync branch override (auto, 12.1, 14.1, 16.0, 11.0, 10.0, 9.0)'
         required: false
-        default: '12.1'
+        default: 'auto'
       flavor:
         description: 'Recovery flavor (auto, vanilla, standard)'
         required: false
@@ -32,21 +36,60 @@ on:
         type: boolean
         required: false
         default: false
+  workflow_call:
+    inputs:
+      device_branch:
+        type: string
+        required: false
+        default: ''
+      makefile:
+        type: string
+        required: false
+        default: ''
+      build_target:
+        type: string
+        required: false
+        default: 'recoveryimage'
+      fox_branch:
+        type: string
+        required: false
+        default: 'auto'
+      flavor:
+        type: string
+        required: false
+        default: 'auto'
+      jobs:
+        type: string
+        required: false
+        default: '4'
+      ccache:
+        type: string
+        required: false
+        default: 'true'
+      publish_release:
+        type: boolean
+        required: false
+        default: false
   push:
     branches:
       - fox_12.1
       - fox_12.1-vanilla
+      - fox_14.1
+      - fox_16.0
       - fox_11.0
+      - fox_11.0_dynamic
+      - fox_10.0
+      - fox_9.0
       - main
     tags:
       - 'v*'
+      - 'fox-*'
 
 permissions:
   contents: write
 
 env:
   FOX_SYNC_URL: 'https://gitlab.com/OrangeFox/sync.git'
-  FOX_SYNC_BRANCH: ${{ github.event.inputs.fox_branch || '12.1' }}
   SRC_DIR: 'aosp'
   FOX_BUILD_TYPE: 'Unofficial'
   FOX_BUILD_DEVICE: 'm20lte'
@@ -55,25 +98,149 @@ env:
 
 jobs:
   build:
-    name: Build OrangeFox Recovery for Samsung Galaxy M20 (m20lte)
+    name: OrangeFox (${{ inputs.device_branch || github.ref_name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
-      - name: Checkout device repository
+      - name: Checkout workflow helper scripts
         uses: actions/checkout@v4
         with:
+          path: tools_repo
+          fetch-depth: 1
+
+      - name: Checkout target device branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.device_branch || github.ref }}
           path: device_repo
           fetch-depth: 1
 
-      - name: Show parameters & environment
+      - name: Resolve branch build configuration
+        id: config
         run: |
-          echo "OrangeFox Sync : $FOX_SYNC_URL @ $FOX_SYNC_BRANCH"
-          echo "Lunch target   : ${{ inputs.makefile || 'twrp_m20lte-userdebug' }}"
-          echo "Build target   : ${{ inputs.build_target || 'recoveryimage' }}"
-          echo "Jobs           : ${{ inputs.jobs || '4' }}"
-          echo "Free disk space before:"
-          df -h /
+          TARGET_BRANCH="${{ inputs.device_branch || github.ref_name }}"
+          FOX_OVERRIDE="${{ inputs.fox_branch || 'auto' }}"
+          FLAVOR_INPUT="${{ inputs.flavor || 'auto' }}"
+          MAKEFILE_OVERRIDE="${{ inputs.makefile || '' }}"
+
+          # Determine OrangeFox generation from branch name (unless overridden)
+          if [ "$FOX_OVERRIDE" != "auto" ] && [ -n "$FOX_OVERRIDE" ]; then
+            FOX_VER="$FOX_OVERRIDE"
+          else
+            case "$TARGET_BRANCH" in
+              fox_16.0*) FOX_VER="16.0" ;;
+              fox_14.1*) FOX_VER="14.1" ;;
+              fox_11.0*) FOX_VER="11.0" ;;
+              fox_10.0*) FOX_VER="10.0" ;;
+              fox_9.0*)  FOX_VER="9.0" ;;
+              *)         FOX_VER="12.1" ;;
+            esac
+          fi
+
+          # Determine flavor & artifact naming per branch
+          IS_VANILLA=0
+          if [ "$FLAVOR_INPUT" = "vanilla" ] || { [ "$FLAVOR_INPUT" = "auto" ] && [[ "$TARGET_BRANCH" == *"vanilla"* ]]; }; then
+            IS_VANILLA=1
+          fi
+
+          case "$FOX_VER" in
+            16.0)
+              SYNC_MODE="fox_sync"
+              JDK_VER="17"
+              MKBOOTIMG_MODE="device_script"
+              DEFAULT_LUNCH="twrp_m20lte-bp2a-userdebug"
+              ;;
+            14.1)
+              SYNC_MODE="fox_sync"
+              JDK_VER="17"
+              MKBOOTIMG_MODE="device_script"
+              DEFAULT_LUNCH="twrp_m20lte-userdebug"
+              ;;
+            12.1)
+              SYNC_MODE="fox_sync"
+              JDK_VER="11"
+              MKBOOTIMG_MODE="lineage-19.1"
+              DEFAULT_LUNCH="twrp_m20lte-userdebug"
+              ;;
+            11.0)
+              SYNC_MODE="legacy_twrp11"
+              JDK_VER="11"
+              MKBOOTIMG_MODE="lineage-18.1"
+              DEFAULT_LUNCH="twrp_m20lte-eng"
+              ;;
+            10.0)
+              SYNC_MODE="legacy_twrp10"
+              JDK_VER="8"
+              MKBOOTIMG_MODE="native"
+              DEFAULT_LUNCH="omni_m20lte-eng"
+              ;;
+            9.0)
+              SYNC_MODE="legacy_fox9"
+              JDK_VER="8"
+              MKBOOTIMG_MODE="native"
+              DEFAULT_LUNCH="omni_m20lte-eng"
+              ;;
+            *)
+              SYNC_MODE="fox_sync"
+              JDK_VER="11"
+              MKBOOTIMG_MODE="lineage-19.1"
+              DEFAULT_LUNCH="twrp_m20lte-userdebug"
+              ;;
+          esac
+
+          # Auto-detect lunch target from branch's AndroidProducts.mk when not overridden
+          if [ -n "$MAKEFILE_OVERRIDE" ]; then
+            MAKEFILE_NAME="$MAKEFILE_OVERRIDE"
+          elif [ -f device_repo/AndroidProducts.mk ]; then
+            detected=$(grep -Eo '(twrp|omni|aosp)_m20lte-(bp2a-)?(userdebug|eng)' device_repo/AndroidProducts.mk | head -n 1 || true)
+            MAKEFILE_NAME="${detected:-$DEFAULT_LUNCH}"
+          else
+            MAKEFILE_NAME="$DEFAULT_LUNCH"
+          fi
+
+          SAFE_BRANCH=$(echo "$TARGET_BRANCH" | tr '/ ' '__')
+          if [ "$IS_VANILLA" = "1" ]; then
+            PREFIX="OrangeFox-${SAFE_BRANCH}-Vanilla-m20lte"
+            FLAVOR_LABEL="OrangeFox Recovery ${FOX_VER} (${TARGET_BRANCH} / Vanilla)"
+            AK3_ZIP="OrangeFox-R${FOX_VER}-${SAFE_BRANCH}-Vanilla-m20lte-AnyKernel3.zip"
+          else
+            PREFIX="OrangeFox-${SAFE_BRANCH}-m20lte"
+            FLAVOR_LABEL="OrangeFox Recovery ${FOX_VER} (${TARGET_BRANCH})"
+            AK3_ZIP="OrangeFox-R${FOX_VER}-${SAFE_BRANCH}-m20lte-AnyKernel3.zip"
+          fi
+
+          # Preserve canonical artifact name for main fox_12.1 / fox_12.1-vanilla branches
+          if [ "$TARGET_BRANCH" = "fox_12.1" ] && [ "$IS_VANILLA" = "0" ]; then
+            PREFIX="OrangeFox-Standard-m20lte"
+            FLAVOR_LABEL="OrangeFox Recovery 12.1 (Standard)"
+            AK3_ZIP="OrangeFox-R12.1-Standard-m20lte-AnyKernel3.zip"
+          elif [ "$TARGET_BRANCH" = "fox_12.1-vanilla" ] || { [ "$TARGET_BRANCH" = "fox_12.1" ] && [ "$IS_VANILLA" = "1" ]; }; then
+            PREFIX="OrangeFox-Vanilla-m20lte"
+            FLAVOR_LABEL="OrangeFox Recovery 12.1 (Vanilla)"
+            AK3_ZIP="OrangeFox-R12.1-Vanilla-m20lte-AnyKernel3.zip"
+          fi
+
+          {
+            echo "target_branch=${TARGET_BRANCH}"
+            echo "fox_ver=${FOX_VER}"
+            echo "sync_mode=${SYNC_MODE}"
+            echo "jdk_ver=${JDK_VER}"
+            echo "mkbootimg_mode=${MKBOOTIMG_MODE}"
+            echo "makefile=${MAKEFILE_NAME}"
+            echo "is_vanilla=${IS_VANILLA}"
+            echo "prefix=${PREFIX}"
+            echo "flavor_label=${FLAVOR_LABEL}"
+            echo "ak3_zip=${AK3_ZIP}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "=== Resolved OrangeFox Build Configuration ==="
+          echo "  Branch        : ${TARGET_BRANCH}"
+          echo "  OrangeFox Ver : ${FOX_VER} (sync_mode=${SYNC_MODE})"
+          echo "  Lunch Target  : ${MAKEFILE_NAME}"
+          echo "  JDK Version   : ${JDK_VER}"
+          echo "  Flavor        : ${FLAVOR_LABEL} (is_vanilla=${IS_VANILLA})"
+          echo "  Artifact Pfx  : ${PREFIX}"
 
       - name: Free runner disk space
         run: |
@@ -91,28 +258,26 @@ jobs:
           df -h /
 
       - name: Install build dependencies
+        env:
+          JDK_VER: ${{ steps.config.outputs.jdk_ver }}
         run: |
           sudo apt-get update -qq
+          JDK_PKG="openjdk-${JDK_VER}-jdk-headless"
           sudo apt-get install -y --no-install-recommends \
             bc bison ccache curl flex git git-lfs gnupg patch \
             gcc-multilib g++-multilib \
             lib32readline-dev lib32z1-dev libelf-dev liblz4-tool \
             libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils \
             lz4 pngcrush python3 rsync schedtool squashfs-tools unzip \
-            xz-utils zip zlib1g-dev openjdk-11-jdk-headless jq lzma liblzma-dev
+            xz-utils zip zlib1g-dev "$JDK_PKG" jq lzma liblzma-dev
           sudo ln -sf /usr/bin/python3 /usr/bin/python 2>/dev/null || true
-          java -version 2>&1
 
-      - name: Set JDK 11
-        run: |
-          if [ -d "$JAVA_HOME_11_X64" ]; then
-            J="$JAVA_HOME_11_X64"
-          elif [ -x /usr/lib/jvm/java-11-openjdk-amd64/bin/java ]; then
-            J=/usr/lib/jvm/java-11-openjdk-amd64
-          else
+          J="/usr/lib/jvm/java-${JDK_VER}-openjdk-amd64"
+          if [ ! -x "$J/bin/java" ]; then
             J=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
           fi
           echo "JAVA_HOME=$J" >> "$GITHUB_ENV"
+          echo "$J/bin" >> "$GITHUB_PATH"
           "$J/bin/java" -version 2>&1
 
       - name: Configure swap memory
@@ -134,6 +299,7 @@ jobs:
           echo "$HOME/.bin" >> "$GITHUB_PATH"
           git config --global user.name "${{ github.actor }}"
           git config --global user.email "${{ github.actor }}@users.noreply.github.com"
+          git config --global color.ui false
 
       - name: Install OpenCode Agent CLI
         run: |
@@ -148,9 +314,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-ofox-m20lte-${{ github.run_id }}
+          key: ccache-${{ steps.config.outputs.prefix }}-${{ github.run_id }}
           restore-keys: |
-            ccache-ofox-m20lte-
+            ccache-${{ steps.config.outputs.prefix }}-
 
       - name: Configure ccache
         if: ${{ (inputs.ccache || 'true') == 'true' }}
@@ -166,13 +332,41 @@ jobs:
           ls -lh "$HOME/Magisk/Magisk.zip" || true
 
       - name: Sync OrangeFox sources
+        env:
+          SYNC_MODE: ${{ steps.config.outputs.sync_mode }}
+          FOX_VER: ${{ steps.config.outputs.fox_ver }}
         run: |
           set -e
-          mkdir -p "$GITHUB_WORKSPACE/fox-sync"
-          git clone --depth=1 "$FOX_SYNC_URL" "$GITHUB_WORKSPACE/fox-sync"
-          cd "$GITHUB_WORKSPACE/fox-sync"
-          chmod +x ./orangefox_sync.sh
-          ./orangefox_sync.sh --branch "$FOX_SYNC_BRANCH" --path "$GITHUB_WORKSPACE/$SRC_DIR"
+          mkdir -p "$GITHUB_WORKSPACE/$SRC_DIR"
+
+          if [ "$SYNC_MODE" = "fox_sync" ]; then
+            mkdir -p "$GITHUB_WORKSPACE/fox-sync"
+            git clone --depth=1 "$FOX_SYNC_URL" "$GITHUB_WORKSPACE/fox-sync"
+            cd "$GITHUB_WORKSPACE/fox-sync"
+            chmod +x ./orangefox_sync.sh
+            ./orangefox_sync.sh --branch "$FOX_VER" --path "$GITHUB_WORKSPACE/$SRC_DIR"
+          elif [ "$SYNC_MODE" = "legacy_twrp11" ]; then
+            cd "$GITHUB_WORKSPACE/$SRC_DIR"
+            ~/.bin/repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-11 --no-clone-bundle
+            ~/.bin/repo sync -c -j4 --no-tags --no-clone-bundle --force-sync
+            rm -rf bootable/recovery vendor/recovery
+            git clone --depth=1 -b fox_11.0 https://gitlab.com/OrangeFox/bootable/Recovery.git bootable/recovery
+            git clone --depth=1 -b fox_11.0 https://gitlab.com/OrangeFox/vendor/recovery.git vendor/recovery
+          elif [ "$SYNC_MODE" = "legacy_twrp10" ]; then
+            cd "$GITHUB_WORKSPACE/$SRC_DIR"
+            ~/.bin/repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git -b twrp-10.0-deprecated --no-clone-bundle
+            ~/.bin/repo sync -c -j4 --no-tags --no-clone-bundle --force-sync
+            rm -rf bootable/recovery vendor/recovery
+            git clone --depth=1 -b fox_10.0 https://gitlab.com/OrangeFox/bootable/Recovery.git bootable/recovery
+            git clone --depth=1 -b fox_10.0 https://gitlab.com/OrangeFox/vendor/recovery.git vendor/recovery
+          elif [ "$SYNC_MODE" = "legacy_fox9" ]; then
+            cd "$GITHUB_WORKSPACE/$SRC_DIR"
+            ~/.bin/repo init --depth=1 -u https://gitlab.com/OrangeFox/Manifest.git -b fox_9.0 --no-clone-bundle
+            ~/.bin/repo sync -c -j4 --no-tags --no-clone-bundle --force-sync
+          else
+            echo "Unsupported sync mode: $SYNC_MODE" >&2
+            exit 1
+          fi
 
       - name: Install device tree
         run: |
@@ -181,19 +375,32 @@ jobs:
           rsync -av --exclude=".git" --exclude=".github" --exclude="skyward" device_repo/ "$SRC_DIR/device/samsung/m20lte/"
           ls -la "$SRC_DIR/device/samsung/m20lte"
           # Ensure twrpinstall routes Android 17 payload.bin zips to /system/bin/update_engine_sideload (a17_payload_flasher)
-          if [ -f "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk" ] && ! grep -q "AB_OTA_UPDATER" "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk"; then
-            sed -i '1i LOCAL_CFLAGS += -DAB_OTA_UPDATER=1' "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk" || true
-          fi
-          if [ -f "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp" ] && ! grep -q -- "-DAB_OTA_UPDATER" "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp"; then
-            sed -i 's/cflags: \[/cflags: [\n        "-DAB_OTA_UPDATER=1",/' "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp" || true
+          if [ -f "$SRC_DIR/device/samsung/m20lte/payload_flasher/Android.mk" ]; then
+            if [ -f "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk" ] && ! grep -q "AB_OTA_UPDATER" "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk"; then
+              sed -i '1i LOCAL_CFLAGS += -DAB_OTA_UPDATER=1' "$SRC_DIR/bootable/recovery/twrpinstall/Android.mk" || true
+            fi
+            if [ -f "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp" ] && ! grep -q -- "-DAB_OTA_UPDATER" "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp"; then
+              sed -i 's/cflags: \[/cflags: [\n        "-DAB_OTA_UPDATER=1",/' "$SRC_DIR/bootable/recovery/twrpinstall/Android.bp" || true
+            fi
           fi
 
-      - name: Install LineageOS mkbootimg (for Samsung Exynos --dt support)
+      - name: Configure mkbootimg (Samsung Exynos --dt support)
+        env:
+          MKBOOTIMG_MODE: ${{ steps.config.outputs.mkbootimg_mode }}
         run: |
           set -e
-          rm -rf "$SRC_DIR/system/tools/mkbootimg"
-          git clone --depth=1 -b lineage-19.1 https://github.com/LineageOS/android_system_tools_mkbootimg "$SRC_DIR/system/tools/mkbootimg"
-          echo "LineageOS mkbootimg installed successfully."
+          if [ "$MKBOOTIMG_MODE" = "native" ]; then
+            echo "Using in-tree Android 9/10 system/core/mkbootimg."
+          elif [ "$MKBOOTIMG_MODE" = "device_script" ]; then
+            SRC_MK="device_repo/scripts/mkbootimg.py"
+            [ -f "$SRC_MK" ] || SRC_MK="tools_repo/scripts/mkbootimg.py"
+            cp -v "$SRC_MK" "$SRC_DIR/system/tools/mkbootimg/mkbootimg.py"
+            chmod +x "$SRC_DIR/system/tools/mkbootimg/mkbootimg.py"
+          else
+            rm -rf "$SRC_DIR/system/tools/mkbootimg"
+            git clone --depth=1 -b "$MKBOOTIMG_MODE" https://github.com/LineageOS/android_system_tools_mkbootimg "$SRC_DIR/system/tools/mkbootimg"
+          fi
+          echo "Samsung Exynos --dt mkbootimg configured (${MKBOOTIMG_MODE})."
 
       - name: Trim disk before build
         run: |
@@ -202,26 +409,6 @@ jobs:
           find "$SRC_DIR/.repo/project-objects" -type d -name '*.git' -prune -exec rm -rf {} + 2>/dev/null || true
           df -h /
 
-      - name: Determine Build Flavor
-        id: flavor
-        run: |
-          REF_NAME="${{ github.ref_name }}"
-          FLAVOR_INPUT="${{ inputs.flavor || 'auto' }}"
-
-          if [ "$FLAVOR_INPUT" = "vanilla" ] || { [ "$FLAVOR_INPUT" = "auto" ] && [[ "$REF_NAME" == *"vanilla"* ]]; }; then
-            echo "Flavor: Vanilla"
-            echo "prefix=OrangeFox-Vanilla-m20lte" >> $GITHUB_OUTPUT
-            echo "flavor_label=OrangeFox Recovery 12.1 (Vanilla)" >> $GITHUB_OUTPUT
-            echo "ak3_zip=OrangeFox-R12.1-Vanilla-m20lte-AnyKernel3.zip" >> $GITHUB_OUTPUT
-            echo "is_vanilla=1" >> $GITHUB_OUTPUT
-          else
-            echo "Flavor: Standard"
-            echo "prefix=OrangeFox-Standard-m20lte" >> $GITHUB_OUTPUT
-            echo "flavor_label=OrangeFox Recovery 12.1 (Standard)" >> $GITHUB_OUTPUT
-            echo "ak3_zip=OrangeFox-R12.1-Standard-m20lte-AnyKernel3.zip" >> $GITHUB_OUTPUT
-            echo "is_vanilla=0" >> $GITHUB_OUTPUT
-          fi
-
       - name: Compile OrangeFox
         env:
           USE_CCACHE: ${{ inputs.ccache || 'true' }}
@@ -229,13 +416,15 @@ jobs:
           DISABLE_ARTIFACT_PATH_REQUIREMENTS: 'true'
           DISABLE_SANDBOX: 'true'
           BUILD_JOBS: ${{ inputs.jobs || '4' }}
-          MAKEFILE_NAME: ${{ inputs.makefile || 'twrp_m20lte-userdebug' }}
+          MAKEFILE_NAME: ${{ steps.config.outputs.makefile }}
           BUILD_TARGET: ${{ inputs.build_target || 'recoveryimage' }}
           BUILD_USERNAME: ${{ github.actor }}
           BUILD_HOSTNAME: ofox-builder
           FOX_BUILD_DEVICE: m20lte
           FOX_BUILD_TYPE: Unofficial
           OF_MAINTAINER: txorav
+          IS_VANILLA: ${{ steps.config.outputs.is_vanilla }}
+          FOX_VER: ${{ steps.config.outputs.fox_ver }}
         run: |
           cd "$SRC_DIR"
           unset FOX_VERSION
@@ -243,28 +432,43 @@ jobs:
           export OF_DISABLE_MIUI_SPECIFIC_FEATURES=1
           export OF_DISABLE_MIUI_OTA_BY_DEFAULT=1
 
-          if [ "${{ steps.flavor.outputs.is_vanilla }}" = "1" ]; then
+          if [ "$IS_VANILLA" = "1" ]; then
             export FOX_VANILLA_BUILD=1
-            echo "=== Compiling OrangeFox Recovery (Vanilla Edition) ==="
+            echo "=== Compiling OrangeFox Recovery ${FOX_VER} (Vanilla Edition) ==="
           else
             unset FOX_VANILLA_BUILD
-            echo "=== Compiling OrangeFox Recovery (Standard Edition) ==="
+            echo "=== Compiling OrangeFox Recovery ${FOX_VER} (Standard Edition) ==="
           fi
 
-          python3 "$GITHUB_WORKSPACE/device_repo/scripts/opencode_agent.py" supervise \
+          # Derive TARGET_PRODUCT and TARGET_BUILD_VARIANT dynamically from MAKEFILE_NAME
+          LUNCH_PRODUCT="${MAKEFILE_NAME%%-*}"
+          LUNCH_VARIANT="${MAKEFILE_NAME##*-}"
+          if [ "$LUNCH_VARIANT" != "userdebug" ] && [ "$LUNCH_VARIANT" != "eng" ] && [ "$LUNCH_VARIANT" != "user" ]; then
+            LUNCH_VARIANT="eng"
+          fi
+
+          AGENT_SCRIPT="$GITHUB_WORKSPACE/device_repo/scripts/opencode_agent.py"
+          [ -f "$AGENT_SCRIPT" ] || AGENT_SCRIPT="$GITHUB_WORKSPACE/tools_repo/scripts/opencode_agent.py"
+
+          EXTRA_ENV=""
+          if [ "$FOX_VER" = "16.0" ]; then
+            EXTRA_ENV="TARGET_RELEASE=bp2a"
+          fi
+
+          python3 "$AGENT_SCRIPT" supervise \
             --work-dir "$GITHUB_WORKSPACE/$SRC_DIR" \
             --device-dir "device/samsung/m20lte" \
             --log "$GITHUB_WORKSPACE/$SRC_DIR/build.log" \
             --actions-log "$GITHUB_WORKSPACE/$SRC_DIR/opencode_agent_actions.log" \
             --max-retries 4 \
-            --command "set +e; source build/envsetup.sh 2>&1; { lunch \$MAKEFILE_NAME || lunch twrp_m20lte-userdebug; } && export TARGET_PRODUCT=twrp_m20lte TARGET_BUILD_VARIANT=userdebug TARGET_BUILD_TYPE=release && mka -j\$BUILD_JOBS \$BUILD_TARGET"
+            --command "set +e; source build/envsetup.sh 2>&1; { lunch ${MAKEFILE_NAME} || lunch ${LUNCH_PRODUCT}-${LUNCH_VARIANT}; } && export TARGET_PRODUCT=${LUNCH_PRODUCT} TARGET_BUILD_VARIANT=${LUNCH_VARIANT} TARGET_BUILD_TYPE=release ${EXTRA_ENV} && mka -j\$BUILD_JOBS \$BUILD_TARGET"
 
       - name: Package Odin Tar & Checksums
         if: success()
         run: |
-          OUT_DIR="$SRC_DIR/out/target/product/m20lte"
+          OUT_DIR="$GITHUB_WORKSPACE/$SRC_DIR/out/target/product/m20lte"
           if [ -f "$OUT_DIR/recovery.img" ]; then
-            echo "Packaging Odin tar archives with SEANDROIDENFORCE and disabled vbmeta..."
+            echo "Packaging Odin tar archives with SEANDROIDENFORCE..."
             cd "$OUT_DIR"
             # 1. Append SEANDROIDENFORCE magic trailer required by Samsung Exynos sboot
             if ! tail -c 16 recovery.img | grep -q "SEANDROIDENFORCE"; then
@@ -294,8 +498,10 @@ jobs:
             sha256sum recovery.img > recovery.img.sha256
 
             # 4. Package AnyKernel3 recovery flashable zip
+            AK3_SCRIPT="$GITHUB_WORKSPACE/device_repo/scripts/make_anykernel3.sh"
+            [ -f "$AK3_SCRIPT" ] || AK3_SCRIPT="$GITHUB_WORKSPACE/tools_repo/scripts/make_anykernel3.sh"
             echo "Building AnyKernel3 recovery installer zip..."
-            bash "$GITHUB_WORKSPACE/device_repo/scripts/make_anykernel3.sh" "$OUT_DIR" "${{ steps.flavor.outputs.flavor_label }}" "${{ steps.flavor.outputs.ak3_zip }}"
+            bash "$AK3_SCRIPT" "$OUT_DIR" "${{ steps.config.outputs.flavor_label }}" "${{ steps.config.outputs.ak3_zip }}"
             cd "$GITHUB_WORKSPACE"
           fi
           ls -lh "$OUT_DIR"
@@ -308,7 +514,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.flavor.outputs.prefix }}-build-logs
+          name: ${{ steps.config.outputs.prefix }}-build-logs
           path: |
             ${{ env.SRC_DIR }}/build.log
             ${{ env.SRC_DIR }}/opencode_agent_actions.log
@@ -318,7 +524,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.flavor.outputs.prefix }}-recovery-img
+          name: ${{ steps.config.outputs.prefix }}-recovery-img
           path: |
             ${{ env.SRC_DIR }}/out/target/product/m20lte/recovery.img
             ${{ env.SRC_DIR }}/out/target/product/m20lte/recovery.img.md5
@@ -329,7 +535,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.flavor.outputs.prefix }}-odin-tar
+          name: ${{ steps.config.outputs.prefix }}-odin-tar
           path: |
             ${{ env.SRC_DIR }}/out/target/product/m20lte/recovery.tar
             ${{ env.SRC_DIR }}/out/target/product/m20lte/recovery.tar.md5
@@ -339,7 +545,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.flavor.outputs.prefix }}-installer-zip
+          name: ${{ steps.config.outputs.prefix }}-installer-zip
           path: |
             ${{ env.SRC_DIR }}/out/target/product/m20lte/OrangeFox-*.zip
             !${{ env.SRC_DIR }}/out/target/product/m20lte/*AnyKernel3*.zip
@@ -351,7 +557,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.flavor.outputs.prefix }}-anykernel3-zip
+          name: ${{ steps.config.outputs.prefix }}-anykernel3-zip
           path: |
             ${{ env.SRC_DIR }}/out/target/product/m20lte/*AnyKernel3*.zip
             ${{ env.SRC_DIR }}/out/target/product/m20lte/*AnyKernel3*.zip.md5
@@ -359,7 +565,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Create GitHub Release
-        if: github.event.inputs.publish_release == 'true' || startsWith(github.ref, 'refs/tags/v')
+        if: inputs.publish_release == true || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/fox-')
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -378,7 +584,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: 'REDACTED_TELEGRAM_BOT_TOKEN'
           TELEGRAM_CHAT_ID: 'REDACTED_TELEGRAM_CHAT_ID'
           JOB_STATUS: ${{ job.status }}
-          RECOVERY_FLAVOR: ${{ steps.flavor.outputs.flavor_label }}
+          RECOVERY_FLAVOR: ${{ steps.config.outputs.flavor_label }}
+          TARGET_BRANCH: ${{ steps.config.outputs.target_branch }}
         run: |
           python3 - << 'EOF'
           import os, glob, hashlib, json, subprocess, urllib.request
@@ -392,7 +599,7 @@ jobs:
           repo = os.environ.get("GITHUB_REPOSITORY", "")
           run_id = os.environ.get("GITHUB_RUN_ID", "")
           sha = os.environ.get("GITHUB_SHA", "")[:7]
-          branch = os.environ.get("GITHUB_REF_NAME", "fox_12.1")
+          branch = os.environ.get("TARGET_BRANCH") or os.environ.get("GITHUB_REF_NAME", "fox_12.1")
 
           def send_tg(text):
               if not tg_token or not tg_chat: return
@@ -433,30 +640,25 @@ jobs:
               fname = os.path.basename(f)
               fsize = f"{os.path.getsize(f) / (1024*1024):.1f}MB"
               h = hashlib.sha256(open(f, "rb").read()).hexdigest()[:16]
-              
+
               dl = None
               for srv in servers:
-                  print(f"Uploading {fname} ({fsize}) to Gofile server {srv}...")
                   cmd = f'curl -sSL --http1.1 --connect-timeout 30 --max-time 600 -X POST "https://{srv}.gofile.io/contents/uploadfile" -H "Authorization: Bearer {gofile_token}" -F "file=@{f}"'
                   try:
                       res = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, text=True, timeout=660)
                       if res.stdout:
                           j = json.loads(res.stdout)
                           dl = j.get("data", {}).get("downloadPage")
-                          if dl:
-                              print(f"Uploaded {fname} -> {dl}")
-                              break
+                          if dl: break
                   except Exception as e:
                       print(f"Gofile server {srv} failed: {e}")
 
               lb_dl = None
               try:
-                  print(f"Uploading {fname} to Litterbox mirror...")
                   lb_cmd = f'curl -sSL --http1.1 --connect-timeout 30 --max-time 600 -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@{f}" https://litterbox.catbox.moe/resources/internals/api.php'
                   lb_res = subprocess.run(lb_cmd, shell=True, stdout=subprocess.PIPE, text=True, timeout=660).stdout.strip()
                   if lb_res.startswith("http"):
                       lb_dl = lb_res
-                      print(f"Litterbox uploaded: {lb_dl}")
               except Exception as e:
                   print(f"Litterbox failed: {e}")
 
@@ -465,7 +667,7 @@ jobs:
                   mirror_links.append(f'📂 <a href="{dl}">Gofile</a>')
               if lb_dl:
                   mirror_links.append(f'⚡ <a href="{lb_dl}">Litterbox (Direct)</a>')
-              
+
               if mirror_links:
                   links.append(f"📦 <b>{fname}</b> ({fsize})\n" + " | ".join(mirror_links) + f"\n🔑 <code>{h}...</code>")
               else:
