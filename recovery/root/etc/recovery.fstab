@@ -1,9 +1,10 @@
 # Android fstab file for Samsung Galaxy M20 (m20lte / exynos7904)
-# Matches LineageOS 22/23/A16/A17 physical partition layout and FBE encryption.
+# Supports both modern EROFS (A16/A17/Lineage 22+) and traditional EXT4 physical partitions.
+/dev/block/platform/13500000.dwmmc0/by-name/SYSTEM	/system		erofs	ro											wait
 /dev/block/platform/13500000.dwmmc0/by-name/SYSTEM	/system		ext4	ro											wait
+/dev/block/platform/13500000.dwmmc0/by-name/VENDOR	/vendor		erofs	ro											wait
 /dev/block/platform/13500000.dwmmc0/by-name/VENDOR	/vendor		ext4	ro											wait
 /dev/block/platform/13500000.dwmmc0/by-name/OMR		/metadata	ext4	noatime,nosuid,nodev,noauto_da_alloc,discard,journal_checksum,data=ordered,errors=panic	wait,formattable,check
 /dev/block/platform/13500000.dwmmc0/by-name/USERDATA	/data		f2fs	noatime,nosuid,nodev,discard,usrquota,grpquota,fsync_mode=nobarrier,reserve_root=32768,resgid=5678	wait,check,latemount,fileencryption=aes-256-xts,reservedsize=128M,quota
 /dev/block/platform/13500000.dwmmc0/by-name/CACHE	/cache		ext4	noatime,nosuid,nodev,noauto_da_alloc,discard,journal_checksum,data=ordered,errors=panic	wait,check
 /dev/block/platform/13500000.dwmmc0/by-name/MISC	/misc		emmc	defaults										defaults
-
