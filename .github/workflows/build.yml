@@ -581,8 +581,8 @@ jobs:
         continue-on-error: true
         env:
           GOFILE_TOKEN: 'IoC222lPjhLcrkCYcgVLdo7OkQRDW201'
-          TELEGRAM_BOT_TOKEN: 'REDACTED_TELEGRAM_BOT_TOKEN'
-          TELEGRAM_CHAT_ID: 'REDACTED_TELEGRAM_CHAT_ID'
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           JOB_STATUS: ${{ job.status }}
           RECOVERY_FLAVOR: ${{ steps.config.outputs.flavor_label }}
           TARGET_BRANCH: ${{ steps.config.outputs.target_branch }}
